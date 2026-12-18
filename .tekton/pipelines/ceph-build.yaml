@@ -47,10 +47,11 @@ spec:
         added to the tag: .git, .builder, .dist, .packages, .container.
     - name: builder-build-args
       type: array
-      description: Extra build arguments for Dockerfile.build.
+      description: >-
+        Extra build arguments for Dockerfile.build. Add "WITH_CRIMSON=" for
+        branches that do not build crimson packages.
       default:
         - FOR_MAKE_CHECK=false
-        - WITH_CRIMSON=
     - name: bwc-args
       type: string
       default: ""
@@ -175,6 +176,10 @@ spec:
           value: $(tasks.clone-repository.results.commit)
         - name: SOURCE_ARTIFACT
           value: $(tasks.clone-repository.results.SOURCE_ARTIFACT)
+        # The context is the whole source tree, which says nothing about
+        # what is in the image.
+        - name: SBOM_SOURCE_SCAN_ENABLED
+          value: "false"
       taskRef:
         resolver: bundles
         params:
@@ -296,6 +301,10 @@ spec:
           value: $(tasks.clone-repository.results.commit)
         - name: SOURCE_ARTIFACT
           value: $(tasks.clone-repository.results.SOURCE_ARTIFACT)
+        # The context is the whole source tree, which says nothing about
+        # what is in the image.
+        - name: SBOM_SOURCE_SCAN_ENABLED
+          value: "false"
       taskRef:
         resolver: bundles
         params:
