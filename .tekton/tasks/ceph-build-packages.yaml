@@ -89,6 +89,8 @@ spec:
         requests:
           cpu: "8"
           memory: 32Gi
+      # None of these may be named SCCACHE_*: sccache reads such variables
+      # itself and they override its config file.
       env:
         - name: DISTRO
           value: $(params.distro)
@@ -98,13 +100,13 @@ spec:
           value: $(params.bwc-args)
         - name: BUILD_ENV
           value: $(params.build-env)
-        - name: SCCACHE
+        - name: USE_SCCACHE
           value: $(params.sccache)
-        - name: SCCACHE_BUCKET
+        - name: CACHE_BUCKET
           value: $(params.sccache-bucket)
-        - name: SCCACHE_ENDPOINT
+        - name: CACHE_ENDPOINT
           value: $(params.sccache-endpoint)
-        - name: SCCACHE_USE_SSL
+        - name: CACHE_USE_SSL
           value: $(params.sccache-use-ssl)
       script: |
         #!/bin/bash
@@ -115,7 +117,7 @@ spec:
           deb) STEP=debs ;;
           *) echo "package-type must be rpm or deb, got '$PACKAGE_TYPE'"; exit 1 ;;
         esac
-        if [ "$SCCACHE" = "true" ] && [ ! -e /sccache/AWS_ACCESS_KEY_ID ]; then
+        if [ "$USE_SCCACHE" = "true" ] && [ ! -e /sccache/AWS_ACCESS_KEY_ID ]; then
           echo "sccache is on but the sccache secret is missing" >&2
           exit 1
         fi
@@ -131,7 +133,7 @@ spec:
           umask 077
           {
             printf '%s\n' "$BUILD_ENV"
-            if [ "$SCCACHE" = "true" ]; then
+            if [ "$USE_SCCACHE" = "true" ]; then
               echo "SCCACHE=true"
               echo "SCCACHE_CONF=$SRC/sccache.conf"
               echo "SCCACHE_ERROR_LOG=$SRC/sccache_log.txt"
@@ -141,12 +143,12 @@ spec:
             fi
           } | sed '/^$/d' > .env
         )
-        if [ "$SCCACHE" = "true" ]; then
+        if [ "$USE_SCCACHE" = "true" ]; then
           cat > sccache.conf <<EOF
         [cache.s3]
-        bucket = "$SCCACHE_BUCKET"
-        endpoint = "$SCCACHE_ENDPOINT"
-        use_ssl = $SCCACHE_USE_SSL
+        bucket = "$CACHE_BUCKET"
+        endpoint = "$CACHE_ENDPOINT"
+        use_ssl = $CACHE_USE_SSL
         key_prefix = ""
         server_side_encryption = false
         no_credentials = false
