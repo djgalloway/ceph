@@ -9,7 +9,6 @@ require {
 	type rpm_var_lib_t;
 	type kernel_t;
 	type var_run_t;
-	type init_var_run_t;
 	type random_device_t;
 	type urandom_device_t;
 	type setfiles_t;
