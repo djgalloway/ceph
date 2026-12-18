@@ -136,6 +136,9 @@ spec:
               echo "SCCACHE_CONF=$SRC/sccache.conf"
               echo "SCCACHE_ERROR_LOG=$SRC/sccache_log.txt"
               echo "CEPH_BUILD_NORMALIZE_PATHS=true"
+              # Each sccache client otherwise starts a thread per CPU, and
+              # a parallel build then exceeds the pod's process limit.
+              echo "TOKIO_WORKER_THREADS=4"
               echo "AWS_ACCESS_KEY_ID=$(cat /sccache/AWS_ACCESS_KEY_ID)"
               echo "AWS_SECRET_ACCESS_KEY=$(cat /sccache/AWS_SECRET_ACCESS_KEY)"
             fi
