@@ -53,15 +53,24 @@ spec:
           fi
         }
         END=$(( $(date +%s) + MINUTES * 60 ))
+        SAID=
         while :; do
-          if DIGEST=$(oras resolve --registry-config "$HOME/auth.json" \
-                "$PACKAGES_IMAGE" 2>/dev/null) \
-              && signed "$DIGEST" 2>/dev/null \
-              && curl -fsS -o /dev/null "$REPO_FILE_URL" 2>/dev/null; then
+          if ! DIGEST=$(oras resolve --registry-config "$HOME/auth.json" \
+                "$PACKAGES_IMAGE" 2>/dev/null); then
+            WHY="no $PACKAGES_IMAGE yet"
+          elif ! signed "$DIGEST" 2>/dev/null; then
+            WHY="$DIGEST is not signed yet"
+          elif ! curl -fsS -o /dev/null "$REPO_FILE_URL" 2>/dev/null; then
+            WHY="no $REPO_FILE_URL yet"
+          else
             break
           fi
+          if [ "$WHY" != "$SAID" ]; then
+            echo "waiting: $WHY"
+            SAID=$WHY
+          fi
           if [ "$(date +%s)" -ge "$END" ]; then
-            echo "no signed packages at $PACKAGES_IMAGE with a repository at $REPO_FILE_URL after $MINUTES minutes" >&2
+            echo "gave up after $MINUTES minutes: $WHY" >&2
             exit 1
           fi
           sleep 60
