@@ -1,47 +1,35 @@
-# Builds Ceph packages with src/script/build-with-container.py on a remote
-# build host and pushes them to an OCI registry as one artifact.
+# Builds Ceph RPMs or DEBs from a source tarball with
+# src/script/build-with-container.py --no-container, inside the Ceph build
+# image, and pushes them with an SBOM to an OCI registry as one artifact.
 #
-# The task holds no site-specific names: registry, base image, compiler cache
-# and build options are all parameters.
+# The task holds no site-specific names: registry, compiler cache and build
+# options are all parameters.
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
-  name: ceph-build-with-container
-  annotations:
-    tekton.dev/pipelines.minVersion: "0.50.0"
+  name: ceph-build-packages
 spec:
-  description: >-
-    Build Ceph RPMs or DEBs with build-with-container.py over SSH on a host
-    assigned by the Konflux multi-platform controller, generate an SPDX SBOM
-    and push packages and SBOM to an OCI registry.
+  description: Build Ceph packages from a source tarball in the build image.
   params:
-    - name: PLATFORM
+    - name: DIST_ARTIFACT
       type: string
-      description: Multi-platform controller label of the build host, for example linux/amd64.
-    - name: SOURCE_ARTIFACT
+      description: Trusted Artifact from ceph-source-dist.
+    - name: builder-image
       type: string
-      description: Trusted Artifact with a Ceph git checkout, as produced by git-clone-oci-ta.
+      description: Ceph build image for the target distro, pinned by digest.
     - name: distro
       type: string
-      description: The -d value for build-with-container.py, for example centos9 or ubuntu24.04.
+      description: The -d value for build-with-container.py, for example rocky10 or ubuntu24.04.
     - name: package-type
       type: string
       description: rpm or deb.
-    - name: branch
-      type: string
-      description: Base branch name; build-with-container.py picks build dependencies by it.
-      default: main
     - name: bwc-args
       type: string
       description: Extra build-with-container.py arguments, for example -R--with=tcmalloc.
       default: ""
     - name: build-env
       type: string
-      description: KEY=VALUE lines passed into the build container, for example CEPH_EXTRA_CMAKE_ARGS.
-      default: ""
-    - name: base-image
-      type: string
-      description: Base image for the build container instead of the distro default. Pin it by digest.
+      description: KEY=VALUE lines for the build environment, for example CEPH_EXTRA_CMAKE_ARGS.
       default: ""
     - name: sccache
       type: string
@@ -76,9 +64,6 @@ spec:
   volumes:
     - name: workdir
       emptyDir: {}
-    - name: ssh
-      secret:
-        secretName: multi-platform-ssh-$(context.taskRun.name)
     - name: sccache
       secret:
         secretName: $(params.sccache-secret)
@@ -88,31 +73,31 @@ spec:
       - name: workdir
         mountPath: /var/workdir
   steps:
-    - name: use-trusted-artifacts
+    - name: use-trusted-artifact
       image: quay.io/konflux-ci/build-trusted-artifacts:latest@sha256:93ffa0e7bd692d2fd05f007b7d5992a55e62fb739a8172fb7f3705f8c0d6535a
       args:
         - use
-        - $(params.SOURCE_ARTIFACT)=/var/workdir/source
+        - $(params.DIST_ARTIFACT)=/var/workdir/dist
     - name: build
-      image: quay.io/redhat-appstudio/multi-platform-runner:01c7670e81d5120347cf0ad13372742489985e5f@sha256:246adeaaba600e207131d63a7f706cffdcdc37d8f600c56187123ec62823ff44
+      image: $(params.builder-image)
+      workingDir: /var/workdir
       volumeMounts:
-        - name: ssh
-          mountPath: /ssh
         - name: sccache
           mountPath: /sccache
+      # The compile uses every CPU it can see; raise these per site.
+      computeResources:
+        requests:
+          cpu: "8"
+          memory: 32Gi
       env:
         - name: DISTRO
           value: $(params.distro)
         - name: PACKAGE_TYPE
           value: $(params.package-type)
-        - name: BRANCH
-          value: $(params.branch)
         - name: BWC_ARGS
           value: $(params.bwc-args)
         - name: BUILD_ENV
           value: $(params.build-env)
-        - name: BASE_IMAGE
-          value: $(params.base-image)
         - name: SCCACHE
           value: $(params.sccache)
         - name: SCCACHE_BUCKET
@@ -130,60 +115,34 @@ spec:
           deb) STEP=debs ;;
           *) echo "package-type must be rpm or deb, got '$PACKAGE_TYPE'"; exit 1 ;;
         esac
-
-        if [ -e /ssh/error ]; then
-          cat /ssh/error
-          exit 1
-        fi
-        mkdir -p ~/.ssh
-        if [ -e /ssh/otp ]; then
-          curl -sS --cacert /ssh/otp-ca -XPOST -d @/ssh/otp "$(cat /ssh/otp-server)" > ~/.ssh/id_rsa
-          echo >> ~/.ssh/id_rsa
-        else
-          cp /ssh/id_rsa ~/.ssh/
-        fi
-        chmod 0400 ~/.ssh/id_rsa
-        SSH_HOST=$(cat /ssh/host)
-        DIR=$(cat /ssh/user-dir)
-        SSH_ARGS=(-o ServerAliveInterval=60 -o ServerAliveCountMax=10)
-        if [ -e /ssh/host_key ]; then
-          install -m 0600 /ssh/host_key ~/.ssh/known_hosts
-          SSH_ARGS+=(-o StrictHostKeyChecking=yes)
-        else
-          echo "WARNING: no host key from the multi-platform controller, not verifying the build host" >&2
-          SSH_ARGS+=(-o StrictHostKeyChecking=no)
-        fi
-        remote() { ssh "${SSH_ARGS[@]}" "$SSH_HOST" "$@"; }
-
-        echo "== copying source to the build host"
-        rsync -a -e "ssh ${SSH_ARGS[*]}" /var/workdir/source/ "$SSH_HOST:$DIR/ceph/"
-
-        # The env file goes over stdin so the cache keys never show up in a
-        # command line.
         if [ "$SCCACHE" = "true" ] && [ ! -e /sccache/AWS_ACCESS_KEY_ID ]; then
           echo "sccache is on but the sccache secret is missing" >&2
           exit 1
         fi
-        {
-          printf '%s\n' "$BUILD_ENV"
-          if [ "$SCCACHE" = "true" ]; then
-            echo "SCCACHE=true"
-            echo "SCCACHE_CONF=/ceph/sccache.conf"
-            echo "SCCACHE_ERROR_LOG=/ceph/sccache_log.txt"
-            echo "CEPH_BUILD_NORMALIZE_PATHS=true"
-            echo "AWS_ACCESS_KEY_ID=$(cat /sccache/AWS_ACCESS_KEY_ID)"
-            echo "AWS_SECRET_ACCESS_KEY=$(cat /sccache/AWS_SECRET_ACCESS_KEY)"
-          fi
-        } | sed '/^$/d' > /tmp/build.env
-        remote "umask 077; cat > $DIR/ceph/.env" < /tmp/build.env
-        rm -f /tmp/build.env
 
-        ARGS="-d $DISTRO --image-variant=packages --current-branch=$BRANCH --base-branch=$BRANCH --env-file=$DIR/ceph/.env"
-        if [ -n "$BASE_IMAGE" ]; then
-          ARGS="$ARGS --base-image=$BASE_IMAGE"
-        fi
+        VERSION=$(cat dist/version)
+        tar -xjf "dist/ceph-$VERSION.tar.bz2"
+        mv "dist/ceph-$VERSION.tar.bz2" "ceph-$VERSION/"
+        cd "ceph-$VERSION"
+        SRC=$PWD
+
+        ARGS="--no-container -d $DISTRO --ceph-version $VERSION --env-file=$SRC/.env"
+        (
+          umask 077
+          {
+            printf '%s\n' "$BUILD_ENV"
+            if [ "$SCCACHE" = "true" ]; then
+              echo "SCCACHE=true"
+              echo "SCCACHE_CONF=$SRC/sccache.conf"
+              echo "SCCACHE_ERROR_LOG=$SRC/sccache_log.txt"
+              echo "CEPH_BUILD_NORMALIZE_PATHS=true"
+              echo "AWS_ACCESS_KEY_ID=$(cat /sccache/AWS_ACCESS_KEY_ID)"
+              echo "AWS_SECRET_ACCESS_KEY=$(cat /sccache/AWS_SECRET_ACCESS_KEY)"
+            fi
+          } | sed '/^$/d' > .env
+        )
         if [ "$SCCACHE" = "true" ]; then
-          remote "cat > $DIR/ceph/sccache.conf" <<EOF
+          cat > sccache.conf <<EOF
         [cache.s3]
         bucket = "$SCCACHE_BUCKET"
         endpoint = "$SCCACHE_ENDPOINT"
@@ -199,19 +158,20 @@ spec:
         fi
 
         echo "== build-with-container.py $ARGS $BWC_ARGS -e $STEP"
-        remote "cd $DIR/ceph && python3 src/script/build-with-container.py $ARGS $BWC_ARGS -e $STEP"
+        # shellcheck disable=SC2086
+        python3 src/script/build-with-container.py $ARGS $BWC_ARGS -e "$STEP"
+        rm -f .env
 
-        echo "== fetching packages"
-        if [ "$PACKAGE_TYPE" = "rpm" ]; then
-          remote "cd $DIR/ceph && mkdir -p rpmbuild/SRPMS && cp -n ceph-*.src.rpm rpmbuild/SRPMS/ && cd rpmbuild && find RPMS SRPMS -name '*.rpm'" > /tmp/files.txt
-          SRC="$DIR/ceph/rpmbuild/"
-        else
-          remote "cd $DIR/ceph/debs && find . -type f -not -path '*/WORKDIR/*' -not -path '*/db/*' -not -path '*/conf/*' -not -path '*/lists/*' | sed 's|^\./||'" > /tmp/files.txt
-          SRC="$DIR/ceph/debs/"
-        fi
         mkdir -p /var/workdir/results
-        rsync -a --files-from=/tmp/files.txt -e "ssh ${SSH_ARGS[*]}" "$SSH_HOST:$SRC" /var/workdir/results/
-        echo "$(wc -l < /tmp/files.txt) files fetched"
+        if [ "$PACKAGE_TYPE" = "rpm" ]; then
+          mkdir -p rpmbuild/SRPMS
+          cp -n ceph-*.src.rpm rpmbuild/SRPMS/
+          (cd rpmbuild && find RPMS SRPMS -name '*.rpm' -print0 | xargs -0 cp --parents -t /var/workdir/results)
+        else
+          (cd debs && find . -type f -not -path '*/WORKDIR/*' -not -path '*/db/*' \
+            -not -path '*/conf/*' -not -path '*/lists/*' -print0 | xargs -0 cp --parents -t /var/workdir/results)
+        fi
+        echo "$(find /var/workdir/results -type f | wc -l) files to publish"
     - name: sbom
       image: quay.io/konflux-ci/task-runner:5.0.0@sha256:dc396062b050229b8dd43964b7c6653146f1ad5936c98b8d8914c5422ca7186f
       workingDir: /var/workdir/results
