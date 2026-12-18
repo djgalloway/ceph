@@ -48,14 +48,14 @@ spec:
             cosign verify --key "$PUBLIC_KEY" --insecure-ignore-tlog=true \
               "$REPO@$1" > /dev/null
           else
-            skopeo inspect --authfile "$HOME/auth.json" --no-tags \
-              "docker://$REPO:${1/:/-}.sig" > /dev/null
+            oras resolve --registry-config "$HOME/auth.json" \
+              "$REPO:${1/:/-}.sig" > /dev/null
           fi
         }
         END=$(( $(date +%s) + MINUTES * 60 ))
         while :; do
-          if DIGEST=$(skopeo inspect --authfile "$HOME/auth.json" --no-tags \
-                --format '{{.Digest}}' "docker://$PACKAGES_IMAGE" 2>/dev/null) \
+          if DIGEST=$(oras resolve --registry-config "$HOME/auth.json" \
+                "$PACKAGES_IMAGE" 2>/dev/null) \
               && signed "$DIGEST" 2>/dev/null \
               && curl -fsS -o /dev/null "$REPO_FILE_URL" 2>/dev/null; then
             break
