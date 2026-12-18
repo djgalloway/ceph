@@ -89,35 +89,33 @@ spec:
         requests:
           cpu: "8"
           memory: 32Gi
-      # None of these may be named SCCACHE_*: sccache reads such variables
-      # itself and they override its config file.
       env:
-        - name: DISTRO
+        - name: PARAM_DISTRO
           value: $(params.distro)
-        - name: PACKAGE_TYPE
+        - name: PARAM_PACKAGE_TYPE
           value: $(params.package-type)
-        - name: BWC_ARGS
+        - name: PARAM_BWC_ARGS
           value: $(params.bwc-args)
-        - name: BUILD_ENV
+        - name: PARAM_BUILD_ENV
           value: $(params.build-env)
-        - name: USE_SCCACHE
+        - name: PARAM_SCCACHE
           value: $(params.sccache)
-        - name: CACHE_BUCKET
+        - name: PARAM_SCCACHE_BUCKET
           value: $(params.sccache-bucket)
-        - name: CACHE_ENDPOINT
+        - name: PARAM_SCCACHE_ENDPOINT
           value: $(params.sccache-endpoint)
-        - name: CACHE_USE_SSL
+        - name: PARAM_SCCACHE_USE_SSL
           value: $(params.sccache-use-ssl)
       script: |
         #!/bin/bash
         set -euo pipefail
 
-        case "$PACKAGE_TYPE" in
+        case "$PARAM_PACKAGE_TYPE" in
           rpm) STEP=rpm ;;
           deb) STEP=debs ;;
-          *) echo "package-type must be rpm or deb, got '$PACKAGE_TYPE'"; exit 1 ;;
+          *) echo "package-type must be rpm or deb, got '$PARAM_PACKAGE_TYPE'"; exit 1 ;;
         esac
-        if [ "$USE_SCCACHE" = "true" ] && [ ! -e /sccache/AWS_ACCESS_KEY_ID ]; then
+        if [ "$PARAM_SCCACHE" = "true" ] && [ ! -e /sccache/AWS_ACCESS_KEY_ID ]; then
           echo "sccache is on but the sccache secret is missing" >&2
           exit 1
         fi
@@ -128,12 +126,12 @@ spec:
         cd "ceph-$VERSION"
         SRC=$PWD
 
-        ARGS="--no-container -d $DISTRO --ceph-version $VERSION --env-file=$SRC/.env"
+        ARGS="--no-container -d $PARAM_DISTRO --ceph-version $VERSION --env-file=$SRC/.env"
         (
           umask 077
           {
-            printf '%s\n' "$BUILD_ENV"
-            if [ "$USE_SCCACHE" = "true" ]; then
+            printf '%s\n' "$PARAM_BUILD_ENV"
+            if [ "$PARAM_SCCACHE" = "true" ]; then
               echo "SCCACHE=true"
               echo "SCCACHE_CONF=$SRC/sccache.conf"
               echo "SCCACHE_ERROR_LOG=$SRC/sccache_log.txt"
@@ -143,29 +141,33 @@ spec:
             fi
           } | sed '/^$/d' > .env
         )
-        if [ "$USE_SCCACHE" = "true" ]; then
+        if [ "$PARAM_SCCACHE" = "true" ]; then
           cat > sccache.conf <<EOF
         [cache.s3]
-        bucket = "$CACHE_BUCKET"
-        endpoint = "$CACHE_ENDPOINT"
-        use_ssl = $CACHE_USE_SSL
+        bucket = "$PARAM_SCCACHE_BUCKET"
+        endpoint = "$PARAM_SCCACHE_ENDPOINT"
+        use_ssl = $PARAM_SCCACHE_USE_SSL
         key_prefix = ""
         server_side_encryption = false
         no_credentials = false
         region = "auto"
         EOF
-          if [ "$PACKAGE_TYPE" = "rpm" ]; then
+          if [ "$PARAM_PACKAGE_TYPE" = "rpm" ]; then
             ARGS="$ARGS -R--with=sccache"
           fi
         fi
 
-        echo "== build-with-container.py $ARGS $BWC_ARGS -e $STEP"
+        echo "== build-with-container.py $ARGS $PARAM_BWC_ARGS -e $STEP"
+        # A clean environment, as a container would have: the build reads
+        # variables such as DISTRO and SCCACHE_BUCKET, and must only see
+        # what the env file sets.
         # shellcheck disable=SC2086
-        python3 src/script/build-with-container.py $ARGS $BWC_ARGS -e "$STEP"
+        env -i PATH="$PATH" HOME="$HOME" \
+          python3 src/script/build-with-container.py $ARGS $PARAM_BWC_ARGS -e "$STEP"
         rm -f .env
 
         mkdir -p /var/workdir/results
-        if [ "$PACKAGE_TYPE" = "rpm" ]; then
+        if [ "$PARAM_PACKAGE_TYPE" = "rpm" ]; then
           mkdir -p rpmbuild/SRPMS
           cp -n ceph-*.src.rpm rpmbuild/SRPMS/
           (cd rpmbuild && find RPMS SRPMS -name '*.rpm' -print0 | xargs -0 cp --parents -t /var/workdir/results)
