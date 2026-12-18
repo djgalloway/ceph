@@ -79,6 +79,9 @@ spec:
           value: $(params.git-url)
         - name: revision
           value: $(params.revision)
+        # The image is built from container/ alone.
+        - name: submodules
+          value: "false"
         - name: ociStorage
           value: $(params.ociStorage).container.git
       taskRef:
